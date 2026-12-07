@@ -208,7 +208,7 @@ class auth_plugin_enrolkey extends auth_plugin_base {
             return;
         }
 
-        if (!empty($availableenrolids) && $user->confirmed === 0 && $user->policyagreed === 0) {
+        if ($user->confirmed === 0 && $user->policyagreed === 0) {
             $this->email_confirmation($user->email);
         }
 
