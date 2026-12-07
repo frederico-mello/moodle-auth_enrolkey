@@ -19,7 +19,7 @@ jobs:
       - name: Gerar e publicar resumo
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SUBQ_API_KEY: ${{ secrets.SUBQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -55,9 +55,9 @@ jobs:
           
           
           def describe(files):
-              key = os.environ.get("SUBQ_API_KEY")
+              key = os.environ.get("OPENROUTER_API_KEY")
               if not key:
-                  raise RuntimeError("Configure the SUBQ_API_KEY GitHub Actions secret.")
+                  raise RuntimeError("Configure the OPENROUTER_API_KEY GitHub Actions secret.")
           
               patches = []
               remaining = 120000
@@ -73,11 +73,10 @@ jobs:
                   raise RuntimeError("GitHub did not return any textual diff to summarize.")
           
               request = urllib.request.Request(
-                  "https://api.subq.ai/v1/chat/completions",
+                  "https://openrouter.ai/api/v1/chat/completions",
                   data=json.dumps({
-                      "model": "subq-savant-1.4",
-                      "reasoning_effort": "low",
-                      "max_tokens": 2500,
+                      "model": "meta/muse-ember",
+                        "max_tokens": 2500,
                       "messages": [
                           {
                               "role": "system",
