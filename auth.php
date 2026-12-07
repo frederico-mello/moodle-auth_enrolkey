@@ -154,6 +154,11 @@ class auth_plugin_enrolkey extends auth_plugin_base {
         require_once($CFG->dirroot . '/user/lib.php');
         require_once($CFG->dirroot . '/enrol/self/lib.php');
 
+        $enrolkey = $user->signup_token ?? null;
+        if (utility::key_is_absent($enrolkey) && get_config('auth_enrolkey', 'tokenrequired')) {
+            throw new moodle_exception('signup_missing', 'auth_enrolkey');
+        }
+
         $user->password = hash_internal_user_password($user->password);
 
         // These are currently not present in the user object.
@@ -198,7 +203,7 @@ class auth_plugin_enrolkey extends auth_plugin_base {
         $USER->loggedin = true;
         $USER->site = $CFG->wwwroot;
         set_moodle_cookie($USER->username);
-        [$availableenrolids, $errors] = $this->enrol_user($user->signup_token, $notify);
+        [$availableenrolids, $errors] = $this->enrol_user($enrolkey, $notify);
         if (!$notify) {
             return;
         }
@@ -228,29 +233,14 @@ class auth_plugin_enrolkey extends auth_plugin_base {
 
     /**
      * Enrols a $USER with valid a $enrolkey
-     * @param string $enrolkey
+     * @param string|null $enrolkey
      * @param bool $notify
      * @return array
      */
-    public function enrol_user(string $enrolkey, bool $notify = true): array {
-        global $DB, $USER;
+    public function enrol_user(?string $enrolkey, bool $notify = true): array {
+        global $USER;
 
-        /** @var enrol_self_plugin $enrol */
-        $enrol = enrol_get_plugin('self');
-        $enrolplugins = $this->get_enrol_plugins($DB, $enrolkey);
-        $availableenrolids = [];
-        $errors = [];
-        foreach ($enrolplugins as $enrolplugin) {
-            if ($enrol->can_self_enrol($enrolplugin) === true) {
-                $data = new stdClass();
-                $data->enrolpassword = $enrolplugin->enrolmentkey ?? $enrolplugin->password;
-                $enrol->enrol_self($enrolplugin, $data);
-                $availableenrolids[] = $enrolplugin->id;
-            } else {
-                // Store error to output.
-                $errors[$enrolplugin->courseid] = $enrol->can_self_enrol($enrolplugin);
-            }
-        }
+        [$availableenrolids, $errors] = utility::enrol_matching_instances($enrolkey);
 
         if (!empty($availableenrolids)) {
             utility::update_user($USER, $availableenrolids);
@@ -338,26 +328,5 @@ class auth_plugin_enrolkey extends auth_plugin_base {
         echo $OUTPUT->header();
         $email = $USER->email ?? $email;
         notice(get_string('emailconfirmsent', '', $email), "$CFG->wwwroot/index.php");
-    }
-
-    /**
-     * Obtains a list of enrolment plugins which use the enrolkey.
-     *
-     * @param moodle_database $db
-     * @param string $enrolkey
-     * @return array
-     */
-    private function get_enrol_plugins(moodle_database $db, string $enrolkey): array {
-        // Password is the Enrolment key that is specified in the Self enrolment instance.
-        $enrolplugins = $db->get_records('enrol', ['enrol' => 'self', 'password' => $enrolkey]);
-
-        return array_merge($enrolplugins, $db->get_records_sql("
-                SELECT e.*, g.enrolmentkey
-                  FROM {groups} g
-                  JOIN {enrol} e ON e.courseid = g.courseid
-                                AND e.enrol = 'self'
-                                AND e.customint1 = 1
-                 WHERE g.enrolmentkey = ?
-            ", [$enrolkey]));
     }
 }

@@ -82,125 +82,160 @@ class utility {
     }
 
     /**
-     * Unsuspends the and enrols the $USER with the $enrolkey
+     * Detect an absent key without changing the value used for matching.
      *
-     * @param string $enrolkey
-     * @param bool $checkuserenrolment
-     * @return array
+     * @param string|null $enrolkey Submitted key, after form cleaning
+     * @return bool
      */
-    public static function unsuspend_and_enrol_user(string $enrolkey, bool $checkuserenrolment = true): array {
+    public static function key_is_absent(?string $enrolkey): bool {
+        return $enrolkey === null || preg_match('/^\s*$/uD', $enrolkey) === 1;
+    }
+
+    /**
+     * Check whether the key matches an enabled instance, before the user is known.
+     *
+     * @param string $enrolkey Submitted key
+     * @return bool
+     */
+    public static function key_matches_enabled_instance(string $enrolkey): bool {
         global $DB;
 
-        /** @var enrol_self_plugin $enrol */
-        $enrol = enrol_get_plugin('self');
-        $enrolplugins = self::get_enrol_plugins($DB, $enrolkey);
+        foreach (self::get_enrol_plugins($DB, $enrolkey) as $instance) {
+            if ($instance->status == ENROL_INSTANCE_ENABLED) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Enrol the current user before reactivating their account.
+     *
+     * @param string|null $enrolkey Submitted key
+     * @param bool $checkuserenrolment Enable Moodle's standard user checks
+     * @return array
+     */
+    public static function unsuspend_and_enrol_user(?string $enrolkey, bool $checkuserenrolment = true): array {
+        return self::enrol_matching_instances($enrolkey, $checkuserenrolment);
+    }
+
+    /**
+     * Enrol the current user into eligible instances matched by the submitted key.
+     *
+     * @param string|null $enrolkey Submitted key
+     * @param bool $checkuserenrolment Enable Moodle's standard user checks
+     * @return array IDs of effective enrolments and errors by course
+     */
+    public static function enrol_matching_instances(?string $enrolkey, bool $checkuserenrolment = true): array {
+        global $CFG, $DB, $USER;
+
         $availableenrolids = [];
         $errors = [];
-        foreach ($enrolplugins as $enrolplugin) {
-            if (self::can_self_enrol($enrolplugin, $checkuserenrolment) === true) {
-                $data = new \stdClass();
-                $data->enrolpassword = $enrolplugin->enrolmentkey ?? $enrolplugin->password;
-                $enrol->enrol_self($enrolplugin, $data);
-                $availableenrolids[] = $enrolplugin->id;
-            } else {
-                // Store error to output.
-                $errors[$enrolplugin->courseid] = $enrol->can_self_enrol($enrolplugin);
+        if (self::key_is_absent($enrolkey) || !enrol_is_enabled('self') || empty($USER->id)) {
+            return [$availableenrolids, $errors];
+        }
+
+        $enrol = enrol_get_plugin('self');
+        foreach (self::get_enrol_plugins($DB, $enrolkey) as $instance) {
+            $result = self::can_self_enrol($instance, $checkuserenrolment);
+            $conditions = ['userid' => $USER->id, 'enrolid' => $instance->id];
+            if ($result !== true) {
+                $errors[$instance->courseid] = $result;
+                continue;
             }
+
+            $data = (object) ['enrolpassword' => $instance->enrolmentkey ?? $instance->password];
+            $courseinstance = clone $instance;
+            // The database has already selected the authorised group, if any.
+            $courseinstance->customint1 = 0;
+            $enrol->enrol_self($courseinstance, $data);
+            if (!$DB->record_exists('user_enrolments', $conditions + ['status' => ENROL_USER_ACTIVE])) {
+                continue;
+            }
+
+            if (isset($instance->groupid)) {
+                require_once($CFG->dirroot . '/group/lib.php');
+                groups_add_member($instance->groupid, $USER->id);
+            }
+            $availableenrolids[] = $instance->id;
         }
         return [$availableenrolids, $errors];
     }
 
     /**
-     * Returns the list of enrolkey plugins which use the $enrolkey
+     * Find instances authorised by a course key or by a group key enabled on that instance.
      *
-     * @param moodle_database $db
-     * @param string $enrolkey
+     * @param moodle_database $db Database to query
+     * @param string|null $enrolkey Submitted key
      * @return array
      */
-    public static function get_enrol_plugins(moodle_database $db, string $enrolkey): array {
-        // Password is the Enrolment key that is specified in the Self enrolment instance.
-        $enrolplugins = $db->get_records('enrol', ['enrol' => 'self', 'password' => $enrolkey]);
+    public static function get_enrol_plugins(moodle_database $db, ?string $enrolkey): array {
+        if (self::key_is_absent($enrolkey)) {
+            return [];
+        }
 
-        return array_merge($enrolplugins, $db->get_records_sql("
-                SELECT e.*, g.enrolmentkey
-                  FROM {groups} g
-                  JOIN {enrol} e ON e.courseid = g.courseid
-                                AND e.enrol = 'self'
-                                AND e.customint1 = 1
-                 WHERE g.enrolmentkey = ?
-            ", [$enrolkey]));
+        $instances = $db->get_records('enrol', ['enrol' => 'self', 'password' => $enrolkey]);
+        foreach ($instances as $id => $instance) {
+            if (self::key_is_absent($instance->password)) {
+                unset($instances[$id]);
+            }
+        }
+
+        // Keep the first matching group per instance, as in Moodle's self-enrolment flow.
+        $groups = $db->get_recordset_sql("
+            SELECT e.*, g.enrolmentkey, g.id AS groupid
+              FROM {groups} g
+              JOIN {enrol} e ON e.courseid = g.courseid
+                            AND e.enrol = 'self'
+                            AND e.customint1 = 1
+             WHERE g.enrolmentkey = ?
+          ORDER BY e.id, g.id
+            ", [$enrolkey]);
+        try {
+            foreach ($groups as $instance) {
+                if (!isset($instances[$instance->id]->groupid) && !self::key_is_absent($instance->enrolmentkey)) {
+                    $instances[$instance->id] = $instance;
+                }
+            }
+        } finally {
+            $groups->close();
+        }
+        return array_values($instances);
     }
 
     /**
-     * Checks if user can self enrol. Copied from enrol/self/lib.php. Modified to remove the check if user is already enroled
+     * Check Moodle eligibility for the target user, including during reactivation.
      *
-     * @param \stdClass $instance enrolment instance
-     * @param bool $checkuserenrolment if true will check if user enrolment is inactive.
-     *             used by navigation to improve performance.
-     * @return bool|string true if successful, else error message or false.
+     * @param \stdClass $instance Enrolment instance
+     * @param bool $checkuserenrolment Enable Moodle's standard user checks
+     * @return bool|string|null
      */
     public static function can_self_enrol(\stdClass $instance, $checkuserenrolment = true) {
-        global $CFG, $DB, $USER;
+        global $DB, $USER;
 
-        if ($checkuserenrolment) {
-            if (isguestuser() || !isloggedin()) {
-                // Can not enrol guests or unauthenticated users.
-                return get_string('noguestaccess', 'enrol') . ' ' . \html_writer::link(
-                    get_login_url(),
-                    get_string('login', 'core'),
-                    ['class' => 'btn btn-default']
-                );
-            }
-            // Check if user is already enroled.
-            if ($DB->get_record('user_enrolments', ['userid' => $USER->id, 'enrolid' => $instance->id])) {
-                return get_string('canntenrol', 'enrol_self');
-            }
-        }
-
-        if ($instance->status != ENROL_INSTANCE_ENABLED) {
+        if (!enrol_is_enabled('self') || empty($USER->id) || isguestuser()
+                || $DB->record_exists('user_enrolments', ['userid' => $USER->id, 'enrolid' => $instance->id])) {
             return get_string('canntenrol', 'enrol_self');
         }
 
-        if ($instance->enrolstartdate != 0 && $instance->enrolstartdate > time()) {
-            return get_string('canntenrolearly', 'enrol_self', userdate($instance->enrolstartdate));
+        $enrol = enrol_get_plugin('self');
+        $result = $enrol->can_self_enrol($instance, $checkuserenrolment);
+        if ($result !== true) {
+            return $result;
         }
 
-        if ($instance->enrolenddate != 0 && $instance->enrolenddate < time()) {
-            return get_string('canntenrollate', 'enrol_self', userdate($instance->enrolenddate));
-        }
-
-        if (!$instance->customint6) {
-            // New enrols not allowed.
+        $course = get_course($instance->courseid);
+        $context = \context_course::instance($course->id);
+        if ($course->id == SITEID || (!$course->visible && !has_capability('moodle/course:viewhiddencourses', $context))) {
             return get_string('canntenrol', 'enrol_self');
         }
 
-        if ($checkuserenrolment) {
-            if ($DB->record_exists('user_enrolments', ['userid' => $USER->id, 'enrolid' => $instance->id])) {
-                return get_string('canntenrol', 'enrol_self');
-            }
+        // Moodle's enrolment page also checks the category when course listing is restricted.
+        if (method_exists('core_course_category', 'can_view_course_info')
+                && !\core_course_category::can_view_course_info($course)
+                && !is_enrolled($context, $USER->id, '', true)) {
+            return get_string('canntenrol', 'enrol_self');
         }
-
-        if ($instance->customint3 > 0) {
-            // Max enrol limit specified.
-            $count = $DB->count_records('user_enrolments', ['enrolid' => $instance->id]);
-            if ($count >= $instance->customint3) {
-                // Bad luck, no more self enrolments here.
-                return get_string('maxenrolledreached', 'enrol_self');
-            }
-        }
-
-        if ($instance->customint5) {
-            require_once("$CFG->dirroot/cohort/lib.php");
-            if (!cohort_is_member($instance->customint5, $USER->id)) {
-                $cohort = $DB->get_record('cohort', ['id' => $instance->customint5]);
-                if (!$cohort) {
-                    return null;
-                }
-                $a = format_string($cohort->name, true, ['context' => context::instance_by_id($cohort->contextid)]);
-                return markdown_to_html(get_string('cohortnonmemberinfo', 'enrol_self', $a));
-            }
-        }
-
         return true;
     }
 
@@ -211,6 +246,10 @@ class utility {
      * @param array $availableenrolids the enrol ids for the enrolkey used
      */
     public static function update_user($user, $availableenrolids) {
+        if (!$availableenrolids) {
+            return;
+        }
+
         // Update user profile fields based on the enrolkey used.
         \auth_enrolkey\persistent\enrolkey_profile_mapping::add_fields_during_signup($user, $availableenrolids);
 
