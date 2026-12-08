@@ -244,8 +244,8 @@ final class key_policy_test extends \advanced_testcase {
 
         $course = $this->getDataGenerator()->create_course();
         $instance = $DB->get_record('enrol', ['courseid' => $course->id, 'enrol' => 'self'], '*', MUST_EXIST);
-        foreach ($settings + ['status' => ENROL_INSTANCE_ENABLED, 'customint1' => 0, 'customint6' => 1, 'customint4' => 0]
-                as $field => $value) {
+        $defaults = ['status' => ENROL_INSTANCE_ENABLED, 'customint1' => 0, 'customint6' => 1, 'customint4' => 0];
+        foreach ($settings + $defaults as $field => $value) {
             $instance->$field = $value;
         }
         $DB->update_record('enrol', $instance);

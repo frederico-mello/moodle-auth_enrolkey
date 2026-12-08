@@ -214,8 +214,10 @@ class utility {
     public static function can_self_enrol(\stdClass $instance, $checkuserenrolment = true) {
         global $DB, $USER;
 
-        if (!enrol_is_enabled('self') || empty($USER->id) || isguestuser()
-                || $DB->record_exists('user_enrolments', ['userid' => $USER->id, 'enrolid' => $instance->id])) {
+        if (
+            !enrol_is_enabled('self') || empty($USER->id) || isguestuser()
+            || $DB->record_exists('user_enrolments', ['userid' => $USER->id, 'enrolid' => $instance->id])
+        ) {
             return get_string('canntenrol', 'enrol_self');
         }
 
@@ -232,9 +234,11 @@ class utility {
         }
 
         // Moodle's enrolment page also checks the category when course listing is restricted.
-        if (method_exists('core_course_category', 'can_view_course_info')
-                && !\core_course_category::can_view_course_info($course)
-                && !is_enrolled($context, $USER->id, '', true)) {
+        if (
+            method_exists('core_course_category', 'can_view_course_info')
+            && !\core_course_category::can_view_course_info($course)
+            && !is_enrolled($context, $USER->id, '', true)
+        ) {
             return get_string('canntenrol', 'enrol_self');
         }
         return true;
