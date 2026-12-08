@@ -175,8 +175,9 @@ class utility {
         }
 
         $instances = $db->get_records('enrol', ['enrol' => 'self', 'password' => $enrolkey]);
+        // SQL equality can return collation-equivalent keys; only exact bytes authorise enrolment.
         foreach ($instances as $id => $instance) {
-            if (self::key_is_absent($instance->password)) {
+            if ($instance->password !== $enrolkey) {
                 unset($instances[$id]);
             }
         }
@@ -193,7 +194,7 @@ class utility {
             ", [$enrolkey]);
         try {
             foreach ($groups as $instance) {
-                if (!isset($instances[$instance->id]->groupid) && !self::key_is_absent($instance->enrolmentkey)) {
+                if ($instance->enrolmentkey === $enrolkey && !isset($instances[$instance->id]->groupid)) {
                     $instances[$instance->id] = $instance;
                 }
             }

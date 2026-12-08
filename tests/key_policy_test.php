@@ -114,6 +114,32 @@ final class key_policy_test extends \advanced_testcase {
     }
 
     /**
+     * Only byte-identical course and group keys qualify, even on permissive SQL collations.
+     */
+    public function test_exact_course_and_group_keys(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+        $key = 'Fixture';
+        $course = $this->create_instance(['password' => $key]);
+        $group = $this->create_instance(['password' => '', 'customint1' => 1]);
+        $othergroup = $this->create_instance(['password' => '', 'customint1' => 1]);
+        foreach (['fixture', "Fixtur\u{00E9}", 'Fixture '] as $variant) {
+            $this->create_instance(['password' => $variant]);
+            foreach ([$group, $othergroup] as $instance) {
+                $generator->create_group(['courseid' => $instance->courseid, 'enrolmentkey' => $variant]);
+            }
+        }
+        $target = $generator->create_group(['courseid' => $group->courseid, 'enrolmentkey' => $key]);
+
+        $matches = array_column(utility::get_enrol_plugins($DB, $key), null, 'id');
+        $this->assertEqualsCanonicalizing([$course->id, $group->id], array_keys($matches));
+        $this->assertObjectNotHasAttribute('groupid', $matches[$course->id]);
+        $this->assertSame($target->id, $matches[$group->id]->groupid);
+    }
+
+    /**
      * Verify the exact destinations and cohorts of a key used at signup or reactivation.
      *
      * @dataProvider enrolment_flows
