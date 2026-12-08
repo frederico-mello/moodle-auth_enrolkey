@@ -135,7 +135,7 @@ final class key_policy_test extends \advanced_testcase {
 
         $matches = array_column(utility::get_enrol_plugins($DB, $key), null, 'id');
         $this->assertEqualsCanonicalizing([$course->id, $group->id], array_keys($matches));
-        $this->assertObjectNotHasAttribute('groupid', $matches[$course->id]);
+        $this->assertFalse(property_exists($matches[$course->id], 'groupid'));
         $this->assertSame($target->id, $matches[$group->id]->groupid);
     }
 
