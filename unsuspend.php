@@ -23,7 +23,6 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-
 use auth_enrolkey\form\unsuspend_form;
 use auth_enrolkey\utility;
 
@@ -66,8 +65,9 @@ if ($form->is_cancelled()) {
         // Setting the userid can imitate logging in. Be careful with this.
         // This is used with the enrol_self() call.
         $USER->id = $user->id;
+        unset($USER->access);
         try {
-            [$availableenrolids, $errors] = utility::unsuspend_and_enrol_user($data->signup_token, false);
+            [$availableenrolids, $errors] = utility::unsuspend_and_enrol_user($data->signup_token ?? null, false);
 
             // Only enrol a user to enrolkeys and courses which they are not already enrolled in.
             if (!empty($availableenrolids)) {
@@ -90,6 +90,7 @@ if ($form->is_cancelled()) {
     }
     // Well, we're not really logged in at all.
     $USER->id = 0;
+    unset($USER->access);
 }
 
 echo $output->header();

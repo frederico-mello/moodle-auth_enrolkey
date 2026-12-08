@@ -1,13 +1,70 @@
-# .github/workflows/ci.yml
 name: ci
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   ci:
-    uses: catalyst/catalyst-moodle-workflows/.github/workflows/ci.yml@main
-    # Required if you plan to publish (uncomment the below)
-    secrets:
-      moodle_org_token: ${{ secrets.MOODLE_ORG_TOKEN }}
+    # Keep Catalyst's test and quality jobs, without the newer workflow's write-only tag job.
+    uses: catalyst/catalyst-moodle-workflows/.github/workflows/ci.yml@22ee68dcddaae4eebe0fbce85ee6d26db77f2269
     with:
-      release_branches: master
+      internal_workflow_branch: dad2326b9dbb6dc8368c5b24cdfdcbf147fbfc6e
+      disable_release: true
+      enable_composer_publish: false
+      # The pinned caller expects a retired shell helper. The job below runs its current PHP successor.
+      disable_version_bump_check: true
+
+  version_bump_check:
+    name: Enforce version bump on PRs
+    if: github.event_name == 'pull_request' && startsWith(github.base_ref, 'MOODLE_') && endsWith(github.base_ref, '_STABLE')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: head
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: catalyst/catalyst-moodle-workflows
+          ref: dad2326b9dbb6dc8368c5b24cdfdcbf147fbfc6e
+          path: catalyst
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: catalyst/moodle-plugin-ci
+          ref: c5d74c49c3c84330dee33e0cb07c8b256223ce53
+          path: plugin-ci
+          persist-credentials: false
+      - uses: shivammathur/setup-php@9e72090525849c5e82e596468b86eb55e9cc5401 # v2.32.0
+        with:
+          php-version: '8.3'
+          coverage: none
+      - name: Check version and release metadata
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: |
+          policy=$(php catalyst/.github/scripts/version-policy.php head "$BASE_BRANCH")
+          [[ "$policy" != skip ]] || exit 0
+
+          php catalyst/.github/scripts/version-files-to-check.php head base --subplugin-policy=bump_parent > "$RUNNER_TEMP/version-dirs"
+          [[ -s "$RUNNER_TEMP/version-dirs" ]] || exit 0
+          composer --working-dir=plugin-ci install --no-dev --prefer-dist --no-interaction
+
+          failed=0
+          while IFS= read -r dir; do
+            args=("head/$dir")
+            if [[ -f "base/$dir/version.php" ]]; then
+              args+=(--baseline-dir "base/$dir" --version-policy "$policy")
+            fi
+            plugin-ci/bin/moodle-plugin-ci version "${args[@]}" || failed=1
+            php catalyst/.github/scripts/check-release.php "head/$dir" --release-policy=match_version || failed=1
+          done < "$RUNNER_TEMP/version-dirs"
+          exit "$failed"

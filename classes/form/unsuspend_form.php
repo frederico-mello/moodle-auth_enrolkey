@@ -107,21 +107,18 @@ class unsuspend_form extends \moodleform {
     public function validation($data, $files) {
         $errors = parent::validation($data, $files);
 
-        $signuptoken = $data['signup_token'];
+        $signuptoken = $data['signup_token'] ?? null;
         $tokenisvalid = false;
 
-        if ($signuptoken !== '') {
+        if (!utility::key_is_absent($signuptoken)) {
             // For any case where the token is populated, perform a lookup.
-            $tokenisvalid = $this->check_database_for_signuptoken($signuptoken);
+            $tokenisvalid = utility::key_matches_enabled_instance($signuptoken);
 
             if ($tokenisvalid === false) {
                 $errors['signup_token'] = get_string('signup_token_invalid', 'auth_enrolkey');
             }
         } else {
-            // The form submission is an empty string, double check if the token is required.
-            if ($this->signup_token_required()) {
-                $errors['signup_token'] = get_string('signup_missing', 'auth_enrolkey');
-            }
+            $errors['signup_token'] = get_string('signup_missing', 'auth_enrolkey');
         }
 
         // This is the check to un-suspend users. This user must exist, be suspended, and not deleted.
@@ -161,45 +158,5 @@ class unsuspend_form extends \moodleform {
 
         // Else can't sign up, whatever $errors is returning will fail. eg, the same username, or email.
         return $errors;
-    }
-
-    /**
-     * Checks the enrolment records for any matching self enrolment key.
-     *
-     * @param string $token Returns true on success. False on failure.
-     * @return bool
-     */
-    private function check_database_for_signuptoken($token) {
-        global $DB;
-
-        $selfenrolinstance = false;
-
-        $instances = $DB->get_records('enrol', ['password' => $token, 'enrol' => 'self']);
-
-        // There may be more than one enrolment instance configured with various dates to check against.
-        foreach ($instances as $instance) {
-            // There may be things that prevent self enrol, such as requiring a capability, or full course.
-            // This should not be a blocker to account creation. The creation should pass, then report the error.
-            if ($instance->status == ENROL_INSTANCE_ENABLED) {
-                $selfenrolinstance = true;
-            }
-        }
-
-        // Lookup group enrol keys.
-        $instances = $DB->get_records_sql("
-                    SELECT e.*
-                      FROM {groups} g
-                      JOIN {enrol} e ON e.courseid = g.courseid
-                                    AND e.enrol = 'self'
-                                    AND e.customint1 = 1
-                     WHERE g.enrolmentkey = ?
-            ", [$token]);
-        foreach ($instances as $instance) {
-            if ($instance->status == ENROL_INSTANCE_ENABLED) {
-                $selfenrolinstance = true;
-            }
-        }
-
-        return $selfenrolinstance;
     }
 }

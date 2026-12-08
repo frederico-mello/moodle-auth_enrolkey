@@ -21,6 +21,7 @@
  * @copyright  2021 Nicholas Hoobin <nicholashoobin@catalyst-au.net>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
+
 namespace auth_enrolkey\persistent;
 
 defined('MOODLE_INTERNAL') || die();
@@ -76,14 +77,7 @@ class enrolkey_profile_mapping extends persistent {
      * @param array $availableenrolids
      */
     public static function add_fields_during_signup($user, $availableenrolids) {
-        // Obtain the existing user profile fields.
-        $userfields = (array) profile_user_record($user->id);
-
-        foreach ($userfields as $field => $value) {
-            $key = 'profile_field_' . $field;
-            $user->$key = $value;
-        }
-
+        $mappedfields = [];
         foreach ($availableenrolids as $enid) {
             $records = self::get_records_by_enrolid($enid);
             foreach ($records as $persistent) {
@@ -92,13 +86,18 @@ class enrolkey_profile_mapping extends persistent {
 
                 // Prevent saving null data to the profile fields.
                 if (!is_null($data)) {
-                    $user->$field = $data;
+                    $mappedfields[$field] = $data;
                 }
             }
         }
 
-        // Do it.
-        profile_save_data($user, true);
+        if ($mappedfields) {
+            $profile = (object) (['id' => $user->id] + $mappedfields);
+            profile_save_data($profile, true);
+            foreach (array_keys($mappedfields) as $field) {
+                $user->$field = $profile->$field;
+            }
+        }
     }
 
     /**
