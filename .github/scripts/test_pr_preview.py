@@ -1,8 +1,9 @@
 import io
 import json
 import unittest
+from contextlib import redirect_stdout
 import urllib.error
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from pr_preview import (
     Client, PreviewError, digest, main, outbound_material, prepare, publish, verify_run,
@@ -141,7 +142,7 @@ class PreviewTest(unittest.TestCase):
             prepare(client, "42", "ai")
 
     def test_publication_posts_only_exact_approved_comment_and_leaves_author_body(self):
-        candidate = {"revision": REVISION, "body": "approved text"}
+        candidate = {"kind": "local-v2", "revision": REVISION, "body": "approved text"}
         self.env["APPROVED_DIGEST"] = digest(candidate)
         client, api = self.client(PR | {"body": "old"}, [], PR | {"body": "new"}, {"id": 12})
         publish(client, "42", candidate)
@@ -152,7 +153,7 @@ class PreviewTest(unittest.TestCase):
         self.assertNotIn("new", json.loads(requests[-1].data)["body"])
 
     def test_unapproved_stale_and_already_published_preview_do_not_post(self):
-        candidate = {"revision": REVISION, "body": "approved text"}
+        candidate = {"kind": "local-v2", "revision": REVISION, "body": "approved text"}
         client, api = self.client()
         with self.assertRaisesRegex(PreviewError, "aprovação"):
             publish(client, "42", candidate)
@@ -166,6 +167,39 @@ class PreviewTest(unittest.TestCase):
         client, api = self.client(PR, [{"user": {"login": "github-actions[bot]"}, "body": marker}])
         publish(client, "42", candidate)
         self.assertEqual(api.call_count, 2)
+
+    def test_rename_copy_and_previous_path_never_enter_outbound_material(self):
+        for file in (
+            FILE | {"status": "renamed", "previous_filename": "private/source.php"},
+            FILE | {"status": "copied", "previous_filename": "private/source.php"},
+            FILE | {"previous_filename": "private/source.php"},
+        ):
+            with self.subTest(status=file["status"]):
+                client, api = self.client(PR, [file], PR, PR)
+                _, notice = prepare(client, "42", "ai")
+                self.assertIn("Nenhuma mudança elegível", notice)
+                self.assertTrue(all("github.example" in req.full_url for req in self.requests(api)))
+
+    def test_actions_cannot_generate_or_expose_functional_text(self):
+        env = self.env | {"GITHUB_EVENT_NAME": "workflow_dispatch", "PR_NUMBER": "42"}
+        output = io.StringIO()
+        with (patch("pr_preview.urllib.request.build_opener") as opener,
+              patch("pr_preview.Path") as artifact, redirect_stdout(output)):
+            self.assertEqual(main("ai", env), 1)
+        opener.assert_not_called()
+        artifact.assert_not_called()
+        self.assertIn("canal restrito", output.getvalue())
+        self.assertNotIn("github-fixture", output.getvalue())
+        self.assertNotIn("model-fixture", output.getvalue())
+
+    def test_previous_or_functional_artifact_cannot_be_published(self):
+        for kind in ({}, {"kind": "functional"}):
+            candidate = {"revision": REVISION, "body": "Texto funcional"} | kind
+            self.env["APPROVED_DIGEST"] = digest(candidate)
+            client, api = self.client()
+            with self.assertRaisesRegex(PreviewError, "nova prévia local"):
+                publish(client, "42", candidate)
+            api.assert_not_called()
 
     def test_artifact_source_must_be_successful_and_default_for_manual_runs(self):
         metadata = {"path": ".github/workflows/pr-description.yml", "conclusion": "success",

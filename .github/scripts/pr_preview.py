@@ -177,7 +177,8 @@ def outbound_material(revision, files, policy):
     if revision["total"] > MAX_FILES:
         raise PreviewError("Lista de arquivos incompleta para envio externo.")
     selected = [{"id": index, "changes": changed_lines(file)}
-                for index, file in enumerate(files, 1) if file.get("filename") in policy["paths"]]
+                for index, file in enumerate(files, 1) if file.get("status") not in ("renamed", "copied")
+                and not file.get("previous_filename") and file.get("filename") in policy["paths"]]
     if not selected or not any(file["changes"] for file in selected):
         raise PreviewError("Nenhuma mudança elegível para envio externo.")
     system = ('Em português, devolva apenas JSON com lista de objetos "id" e "summary". '
@@ -277,7 +278,8 @@ def prepare(client, number, operation):
         body.append(item)
     if revision["total"] > len(rows):
         body.append(f"Exibidos {len(rows)} de {revision['total']} arquivos.")
-    return {"revision": revision, "body": "\n\n".join(body) + "\n"}, notice
+    kind = "functional" if summaries else "local-v2"
+    return {"kind": kind, "revision": revision, "body": "\n\n".join(body) + "\n"}, notice
 
 
 def verify_run(client):
@@ -297,6 +299,8 @@ def publish(client, number, candidate):
     approval = client.env.get("APPROVED_DIGEST")
     if not matches(DIGEST, approval) or digest(candidate) != approval:
         raise PreviewError("O conteúdo da prévia não corresponde à aprovação.")
+    if not isinstance(candidate, dict) or candidate.get("kind") != "local-v2":
+        raise PreviewError("Gere uma nova prévia local antes de publicar.")
     revision = client.revision(number)
     if (candidate["revision"] != revision or client.env.get("PR_REVISION") != revision["head"]):
         raise PreviewError("A revisão ou a base mudou. Gere e aprove outra prévia.")
@@ -324,6 +328,8 @@ def main(operation, env):
         event = env["GITHUB_EVENT_NAME"]
         if event != "workflow_dispatch" and (operation != "local" or event != "pull_request_target"):
             raise PreviewError("A operação exige disparo manual de um mantenedor.")
+        if operation == "ai":
+            raise PreviewError("Resumo funcional suspenso até existir um canal restrito aos revisores autorizados.")
         client = Client(env, urllib.request.build_opener(NoRedirect()).open)
         if operation == "verify-run":
             verify_run(client)
@@ -337,7 +343,7 @@ def main(operation, env):
             if len(raw) > MAX_RESPONSE:
                 raise PreviewError("O arquivo da prévia excedeu o limite.")
             publish(client, number, json.loads(raw))
-        elif operation in ("local", "ai"):
+        elif operation == "local":
             candidate, notice = prepare(client, number, operation)
             Path("pr-preview.json").write_bytes(canonical(candidate))
             with Path(env["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:

@@ -6,22 +6,22 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Preparar resumo local, preparar com IA ou publicar prévia aprovada
+        description: Preparar resumo local ou publicar prévia aprovada
         type: choice
-        options: [local, ai, publish]
+        options: [local, publish]
         default: local
       pull_request:
         description: Número do PR
         required: true
         type: string
       revision:
-        description: SHA completo do PR (obrigatório para IA e publicação)
+        description: SHA completo do PR (obrigatório para publicação)
         type: string
       preview_run:
         description: Número da execução que gerou a prévia (publicação)
         type: string
       digest:
-        description: SHA-256 do material aprovado (envio à IA ou publicação)
+        description: SHA-256 do material aprovado (publicação)
         type: string
 
 permissions: {}
@@ -48,40 +48,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
           MODEL_POLICY: ${{ vars.PR_SUMMARY_MODEL_POLICY }}
         run: python3 .github/scripts/pr_preview.py local
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: pr-preview
-          path: pr-preview.json
-          if-no-files-found: error
-          retention-days: 3
-
-  ai:
-    if: >-
-      github.event_name == 'workflow_dispatch' && inputs.operation == 'ai' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    environment: pr-summary-external
-    concurrency:
-      group: pr-summary-external
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      pull-requests: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - name: Preparar prévia funcional para revisão
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pull_request }}
-          PR_REVISION: ${{ inputs.revision }}
-          APPROVED_DIGEST: ${{ inputs.digest }}
-          MODEL_POLICY: ${{ vars.PR_SUMMARY_MODEL_POLICY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: python3 .github/scripts/pr_preview.py ai
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: pr-preview
