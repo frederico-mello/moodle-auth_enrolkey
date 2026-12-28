@@ -102,7 +102,7 @@ class enrolkey_signup_form extends \login_signup_form {
             $mform->addRule('signup_token', get_string('signup_missing', 'auth_enrolkey'), 'required', null, 'client');
         }
 
-        if ($this->signup_captcha_enabled()) {
+        if ($this->signup_captcha_enabled() && !$mform->elementExists('recaptcha_element')) {
             $mform->addElement('recaptcha', 'recaptcha_element', get_string('security_question', 'auth'));
             $mform->addHelpButton('recaptcha_element', 'recaptcha', 'auth');
             $mform->closeHeaderBefore('recaptcha_element');
@@ -145,7 +145,62 @@ class enrolkey_signup_form extends \login_signup_form {
             }
         }
 
+        $this->validate_captcha($data, $errors);
+
         return $errors;
+    }
+
+    /**
+     * Validates the reCAPTCHA submission when enabled in auth_enrolkey settings.
+     *
+     * @param array $data Submitted form data.
+     * @param array $errors Validation errors array, updated in place.
+     * @return void
+     */
+    protected function validate_captcha(array $data, array &$errors): void {
+        if (empty(get_config('auth_enrolkey', 'recaptcha'))) {
+            return;
+        }
+
+        // Fail closed if the plugin setting is enabled but sitewide reCAPTCHA keys are missing.
+        if (!$this->signup_captcha_enabled()) {
+            $errors['recaptcha_element'] = get_string('getrecaptchaapi', 'auth');
+            return;
+        }
+
+        $mform = $this->_form;
+        if (!$mform->elementExists('recaptcha_element')) {
+            $errors['recaptcha_element'] = get_string('incorrectpleasetryagain', 'auth');
+            return;
+        }
+
+        $submitvalues = $mform->_submitValues ?? [];
+        $hasrawsubmit = !empty($submitvalues['g-recaptcha-response']);
+        $response = $hasrawsubmit ? $submitvalues['g-recaptcha-response'] : ($data['g-recaptcha-response'] ?? '');
+
+        if (empty($response)) {
+            $errors['recaptcha_element'] = get_string('missingrecaptchachallengefield');
+            return;
+        }
+
+        $recaptchaelement = $mform->getElement('recaptcha_element');
+
+        // Core login_signup_form::validation() already calls verify() when signup_captcha_enabled()
+        // is true and _submitValues['g-recaptcha-response'] is non-empty, but ignores non-empty
+        // string/array error returns due to truthiness; inspect error_message to avoid double-verify.
+        if (function_exists('signup_captcha_enabled') && signup_captcha_enabled() && $hasrawsubmit) {
+            if (!empty($errors['recaptcha_element'])) {
+                return;
+            }
+            if (!empty($recaptchaelement->getAttribute('error_message'))) {
+                $errors['recaptcha_element'] = get_string('incorrectpleasetryagain', 'auth');
+            }
+            return;
+        }
+
+        if ($recaptchaelement->verify($response) !== true) {
+            $errors['recaptcha_element'] = get_string('incorrectpleasetryagain', 'auth');
+        }
     }
 
     /**
