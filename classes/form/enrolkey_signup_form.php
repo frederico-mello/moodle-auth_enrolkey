@@ -102,7 +102,7 @@ class enrolkey_signup_form extends \login_signup_form {
             $mform->addRule('signup_token', get_string('signup_missing', 'auth_enrolkey'), 'required', null, 'client');
         }
 
-        if ($this->signup_captcha_enabled()) {
+        if ($this->signup_captcha_enabled() && !$mform->elementExists('recaptcha_element')) {
             $mform->addElement('recaptcha', 'recaptcha_element', get_string('security_question', 'auth'));
             $mform->addHelpButton('recaptcha_element', 'recaptcha', 'auth');
             $mform->closeHeaderBefore('recaptcha_element');
@@ -121,7 +121,25 @@ class enrolkey_signup_form extends \login_signup_form {
     public function validation($data, $files) {
         global $CFG;
 
+        $mform = $this->_form;
+        $hasrawsubmit = array_key_exists('g-recaptcha-response', $mform->_submitValues ?? []);
+        $rawsubmit = $hasrawsubmit ? $mform->_submitValues['g-recaptcha-response'] : null;
+
+        // Prevent core login_signup_form::validation() from calling MoodleQuickForm_recaptcha::verify()
+        // directly (which suffers from truthiness and PHP 8 unquoted property bugs in older cores);
+        // validate_captcha() below enforces all reCAPTCHA checks fail-closed.
+        if (!empty(get_config('auth_enrolkey', 'recaptcha')) && $hasrawsubmit) {
+            unset($mform->_submitValues['g-recaptcha-response']);
+        }
+
         $errors = parent::validation($data, $files);
+
+        if ($hasrawsubmit) {
+            $mform->_submitValues['g-recaptcha-response'] = $rawsubmit;
+        }
+        if (!empty(get_config('auth_enrolkey', 'recaptcha'))) {
+            unset($errors['recaptcha_element']);
+        }
 
         $signuptoken = $data['signup_token'] ?? null;
 
@@ -145,7 +163,79 @@ class enrolkey_signup_form extends \login_signup_form {
             }
         }
 
+        $this->validate_captcha($data, $errors);
+
         return $errors;
+    }
+
+    /**
+     * Validates the reCAPTCHA submission when enabled in auth_enrolkey settings.
+     *
+     * @param array $data Submitted form data.
+     * @param array $errors Validation errors array, updated in place.
+     * @return void
+     */
+    protected function validate_captcha(array $data, array &$errors): void {
+        if (empty(get_config('auth_enrolkey', 'recaptcha'))) {
+            return;
+        }
+
+        // Fail closed if the plugin setting is enabled but sitewide reCAPTCHA keys are missing.
+        if (!$this->signup_captcha_enabled()) {
+            $errors['recaptcha_element'] = get_string('getrecaptchaapi', 'auth');
+            return;
+        }
+
+        $mform = $this->_form;
+        if (!$mform->elementExists('recaptcha_element')) {
+            $errors['recaptcha_element'] = get_string('incorrectpleasetryagain', 'auth');
+            return;
+        }
+
+        $submitvalues = $mform->_submitValues ?? [];
+        $hasrawsubmit = !empty($submitvalues['g-recaptcha-response']);
+        $response = $hasrawsubmit ? $submitvalues['g-recaptcha-response'] : ($data['g-recaptcha-response'] ?? '');
+
+        if (empty($response)) {
+            $errors['recaptcha_element'] = get_string('missingrecaptchachallengefield');
+            return;
+        }
+
+        if (!$this->verify_recaptcha_response((string) $response)) {
+            $errors['recaptcha_element'] = get_string('incorrectpleasetryagain', 'auth');
+        }
+    }
+
+    /**
+     * Verifies a reCAPTCHA response token against Google's siteverify endpoint.
+     *
+     * @param string $response Submitted g-recaptcha-response token.
+     * @return bool True only when verification explicitly succeeds.
+     */
+    protected function verify_recaptcha_response(string $response): bool {
+        global $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+        require_once($CFG->libdir . '/recaptchalib_v2.php');
+
+        $privkey = $CFG->recaptchaprivatekey ?? '';
+        $remoteip = getremoteaddr();
+        if ($privkey === '' || $remoteip === '' || $response === '') {
+            return false;
+        }
+
+        $curl = new \curl();
+        $curlresponse = $curl->post(RECAPTCHA_VERIFY_URL, [
+            'secret' => $privkey,
+            'remoteip' => $remoteip,
+            'response' => $response,
+        ]);
+
+        if ($curl->get_errno() !== 0 || !empty($curl->error) || !is_string($curlresponse) || $curlresponse === '') {
+            return false;
+        }
+
+        $curldata = json_decode($curlresponse);
+        return is_object($curldata) && isset($curldata->success) && $curldata->success === true;
     }
 
     /**

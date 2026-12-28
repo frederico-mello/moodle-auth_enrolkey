@@ -305,6 +305,15 @@ class auth_plugin_enrolkey extends auth_plugin_base {
     }
 
     /**
+     * Returns whether or not the captcha element is enabled.
+     *
+     * @return bool
+     */
+    public function is_captcha_enabled() {
+        return (bool) get_config('auth_enrolkey', 'recaptcha');
+    }
+
+    /**
      * Return a form to capture user details for account creation.
      * This is used in /login/signup.php.
      * @return moodle_form A form which edits a record from the user table.
