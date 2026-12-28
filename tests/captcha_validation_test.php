@@ -74,14 +74,32 @@ final class captcha_validation_test extends \advanced_testcase {
     }
 
     /**
-     * Creates a signup form instance with submitted reCAPTCHA token.
+     * Creates a signup form instance with submitted form data and optional reCAPTCHA token.
      *
+     * @param array $data
      * @param string|null $recaptchatoken
      * @return enrolkey_signup_form
      */
-    private function create_submitted_form(?string $recaptchatoken = null): enrolkey_signup_form {
-        $ajaxdata = $recaptchatoken !== null ? ['g-recaptcha-response' => $recaptchatoken] : [];
-        return new enrolkey_signup_form(null, null, 'post', '', [], true, $ajaxdata);
+    private function create_submitted_form(array $data, ?string $recaptchatoken = null): enrolkey_signup_form {
+        $submitdata = $data;
+        if ($recaptchatoken !== null) {
+            $submitdata['g-recaptcha-response'] = $recaptchatoken;
+        }
+        enrolkey_signup_form::mock_submit($submitdata);
+        return new enrolkey_signup_form();
+    }
+
+    /**
+     * Returns validation errors recorded on the underlying MoodleQuickForm.
+     *
+     * @param enrolkey_signup_form $form
+     * @return array
+     */
+    private function get_form_errors(enrolkey_signup_form $form): array {
+        $prop = new \ReflectionProperty(\moodleform::class, '_form');
+        $prop->setAccessible(true);
+        $mform = $prop->getValue($form);
+        return $mform->_errors;
     }
 
     /**
@@ -117,14 +135,17 @@ final class captcha_validation_test extends \advanced_testcase {
         \curl::mock_response(json_encode(['success' => true]));
 
         $data = $this->base_signup_data('validcaptchauser');
-        $form = $this->create_submitted_form('valid-token');
-        $errors = $form->validation($data, []);
+        $form = $this->create_submitted_form($data, 'valid-token');
 
-        $this->assertArrayNotHasKey('recaptcha_element', $errors);
-        $this->assertSame([], $errors);
+        $this->assertTrue($form->is_submitted());
+        $this->assertTrue($form->is_validated());
+        $this->assertSame([], $this->get_form_errors($form));
+
+        $validated = $form->get_data();
+        $this->assertNotNull($validated);
 
         $auth = get_auth_plugin('enrolkey');
-        $auth->user_signup((object) $data, false);
+        $auth->user_signup($validated, false);
         $this->assertTrue($DB->record_exists('user', ['username' => 'validcaptchauser']));
         $this->assertSame('validcaptchauser', $USER->username);
     }
@@ -144,6 +165,11 @@ final class captcha_validation_test extends \advanced_testcase {
         set_config('recaptcha', 1, 'auth_enrolkey');
 
         $cases = [
+            'absent' => [
+                'token' => null,
+                'mock' => null,
+                'expected' => get_string('missingrecaptchachallengefield'),
+            ],
             'missing' => [
                 'token' => '',
                 'mock' => null,
@@ -168,9 +194,13 @@ final class captcha_validation_test extends \advanced_testcase {
             }
             $username = 'blocked_' . $label;
             $data = $this->base_signup_data($username);
-            $form = $this->create_submitted_form($case['token']);
-            $errors = $form->validation($data, []);
+            $form = $this->create_submitted_form($data, $case['token']);
 
+            $this->assertTrue($form->is_submitted());
+            $this->assertFalse($form->is_validated(), "Expected validation to fail for case: {$label}");
+            $this->assertNull($form->get_data());
+
+            $errors = $this->get_form_errors($form);
             $this->assertArrayHasKey('recaptcha_element', $errors, "Expected error for case: {$label}");
             $this->assertSame($case['expected'], $errors['recaptcha_element']);
             $this->assertFalse($DB->record_exists('user', ['username' => $username]));
@@ -195,26 +225,51 @@ final class captcha_validation_test extends \advanced_testcase {
         $CFG->recaptchaprivatekey = '';
         $this->setUser(null);
         $data = $this->base_signup_data('missingconfiguser');
-        $form = $this->create_submitted_form('some-token');
-        $errors = $form->validation($data, []);
+        $form = $this->create_submitted_form($data, 'some-token');
 
+        $this->assertTrue($form->is_submitted());
+        $this->assertFalse($form->is_validated());
+        $this->assertNull($form->get_data());
+
+        $errors = $this->get_form_errors($form);
         $this->assertArrayHasKey('recaptcha_element', $errors);
         $this->assertSame(get_string('getrecaptchaapi', 'auth'), $errors['recaptcha_element']);
         $this->assertFalse($DB->record_exists('user', ['username' => 'missingconfiguser']));
         $this->assertTrue(empty($USER->id));
 
-        // Subcase B: Keys present, but verification service returns malformed/empty response.
+        // Subcase B: Keys present, but verification service returns malformed/HTML response.
         $CFG->recaptchapublickey = 'test-public-key';
         $CFG->recaptchaprivatekey = 'test-private-key';
         \curl::mock_response('<html>502 Bad Gateway</html>');
         $this->setUser(null);
         $data = $this->base_signup_data('servicefailuser');
-        $form = $this->create_submitted_form('valid-looking-token');
-        $errors = $form->validation($data, []);
+        $form = $this->create_submitted_form($data, 'valid-looking-token');
 
+        $this->assertTrue($form->is_submitted());
+        $this->assertFalse($form->is_validated());
+        $this->assertNull($form->get_data());
+
+        $errors = $this->get_form_errors($form);
         $this->assertArrayHasKey('recaptcha_element', $errors);
         $this->assertSame(get_string('incorrectpleasetryagain', 'auth'), $errors['recaptcha_element']);
         $this->assertFalse($DB->record_exists('user', ['username' => 'servicefailuser']));
+        $this->assertTrue(empty($USER->id));
+
+        // Subcase C: Core registerauth differs from enrolkey, plugin still enforces CAPTCHA.
+        set_config('registerauth', 'email');
+        \curl::mock_response(json_encode(['success' => false, 'error-codes' => ['invalid-input-response']]));
+        $this->setUser(null);
+        $data = $this->base_signup_data('fallbackauthuser');
+        $form = $this->create_submitted_form($data, 'invalid-token');
+
+        $this->assertTrue($form->is_submitted());
+        $this->assertFalse($form->is_validated());
+        $this->assertNull($form->get_data());
+
+        $errors = $this->get_form_errors($form);
+        $this->assertArrayHasKey('recaptcha_element', $errors);
+        $this->assertSame(get_string('incorrectpleasetryagain', 'auth'), $errors['recaptcha_element']);
+        $this->assertFalse($DB->record_exists('user', ['username' => 'fallbackauthuser']));
         $this->assertTrue(empty($USER->id));
     }
 
@@ -234,13 +289,17 @@ final class captcha_validation_test extends \advanced_testcase {
 
         $this->setUser(null);
         $data = $this->base_signup_data('disabledcaptchauser');
-        $form = $this->create_submitted_form(null);
-        $errors = $form->validation($data, []);
+        $form = $this->create_submitted_form($data, null);
 
-        $this->assertSame([], $errors);
+        $this->assertTrue($form->is_submitted());
+        $this->assertTrue($form->is_validated());
+        $this->assertSame([], $this->get_form_errors($form));
+
+        $validated = $form->get_data();
+        $this->assertNotNull($validated);
 
         $auth = get_auth_plugin('enrolkey');
-        $auth->user_signup((object) $data, false);
+        $auth->user_signup($validated, false);
         $this->assertTrue($DB->record_exists('user', ['username' => 'disabledcaptchauser']));
         $this->assertSame('disabledcaptchauser', $USER->username);
     }

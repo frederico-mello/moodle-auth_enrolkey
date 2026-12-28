@@ -121,7 +121,25 @@ class enrolkey_signup_form extends \login_signup_form {
     public function validation($data, $files) {
         global $CFG;
 
+        $mform = $this->_form;
+        $hasrawsubmit = array_key_exists('g-recaptcha-response', $mform->_submitValues ?? []);
+        $rawsubmit = $hasrawsubmit ? $mform->_submitValues['g-recaptcha-response'] : null;
+
+        // Prevent core login_signup_form::validation() from calling MoodleQuickForm_recaptcha::verify()
+        // directly (which suffers from truthiness and PHP 8 unquoted property bugs in older cores);
+        // validate_captcha() below enforces all reCAPTCHA checks fail-closed.
+        if (!empty(get_config('auth_enrolkey', 'recaptcha')) && $hasrawsubmit) {
+            unset($mform->_submitValues['g-recaptcha-response']);
+        }
+
         $errors = parent::validation($data, $files);
+
+        if ($hasrawsubmit) {
+            $mform->_submitValues['g-recaptcha-response'] = $rawsubmit;
+        }
+        if (!empty(get_config('auth_enrolkey', 'recaptcha'))) {
+            unset($errors['recaptcha_element']);
+        }
 
         $signuptoken = $data['signup_token'] ?? null;
 
@@ -183,24 +201,41 @@ class enrolkey_signup_form extends \login_signup_form {
             return;
         }
 
-        $recaptchaelement = $mform->getElement('recaptcha_element');
-
-        // Core login_signup_form::validation() already calls verify() when signup_captcha_enabled()
-        // is true and _submitValues['g-recaptcha-response'] is non-empty, but ignores non-empty
-        // string/array error returns due to truthiness; inspect error_message to avoid double-verify.
-        if (function_exists('signup_captcha_enabled') && signup_captcha_enabled() && $hasrawsubmit) {
-            if (!empty($errors['recaptcha_element'])) {
-                return;
-            }
-            if (!empty($recaptchaelement->getAttribute('error_message'))) {
-                $errors['recaptcha_element'] = get_string('incorrectpleasetryagain', 'auth');
-            }
-            return;
-        }
-
-        if ($recaptchaelement->verify($response) !== true) {
+        if (!$this->verify_recaptcha_response((string) $response)) {
             $errors['recaptcha_element'] = get_string('incorrectpleasetryagain', 'auth');
         }
+    }
+
+    /**
+     * Verifies a reCAPTCHA response token against Google's siteverify endpoint.
+     *
+     * @param string $response Submitted g-recaptcha-response token.
+     * @return bool True only when verification explicitly succeeds.
+     */
+    protected function verify_recaptcha_response(string $response): bool {
+        global $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+        require_once($CFG->libdir . '/recaptchalib_v2.php');
+
+        $privkey = $CFG->recaptchaprivatekey ?? '';
+        $remoteip = getremoteaddr();
+        if ($privkey === '' || $remoteip === '' || $response === '') {
+            return false;
+        }
+
+        $curl = new \curl();
+        $curlresponse = $curl->post(RECAPTCHA_VERIFY_URL, [
+            'secret' => $privkey,
+            'remoteip' => $remoteip,
+            'response' => $response,
+        ]);
+
+        if ($curl->get_errno() !== 0 || !empty($curl->error) || !is_string($curlresponse) || $curlresponse === '') {
+            return false;
+        }
+
+        $curldata = json_decode($curlresponse);
+        return is_object($curldata) && isset($curldata->success) && $curldata->success === true;
     }
 
     /**
